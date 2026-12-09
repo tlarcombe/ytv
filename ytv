@@ -669,7 +669,12 @@ def _monitor_mpv(config: dict) -> None:
 #   5: views      ← hidden (available in preview via {5})
 #   6: display    ← shown (--with-nth=6)
 
-_PREVIEW = "printf 'Channel:  {4}\\nDate:     {3}\\nViews:    {5}\\nURL:      {1}'"
+# fzf substitutes {n} as a single-quoted shell word, so the fields must be
+# printf *arguments* — embedding them in the format string breaks on spaces.
+_PREVIEW = (
+    "printf 'Channel:  %s\\nDate:     %s\\nViews:    %s\\nURL:      %s\\n' "
+    "{4} {3} {5} {1}"
+)
 
 _MAIN_HDR   = (
     "ENTER:play  CTRL-A:audio  CTRL-D:download  CTRL-Y:copy URL  "
@@ -777,6 +782,12 @@ def _channel_of(lines: list[str]) -> tuple[str, str]:
 # ─── Player ──────────────────────────────────────────────────────────────────
 
 _MPV_LOG = CACHE_DIR / "mpv.log"
+
+# android avoids the web client's "Sign in to confirm you're not a bot" / 429,
+# but for some videos (YouTube's SABR-only experiment) it returns no stream
+# URLs at all. Listing default as well lets yt-dlp merge formats from both.
+# The [...] quoting stops mpv splitting its key=value list at the comma.
+_YTDL_RAW_OPTS = "--ytdl-raw-options=extractor-args=[youtube:player_client=android,default]"
 
 
 def _confirm_playing(check_loaded, timeout: float = 6.0, settle: float = 1.5) -> bool:
@@ -930,10 +941,7 @@ def play_video(
         f"--input-ipc-server={_SOCK_PATH}",
         f"--volume={config.get('volume', 100)}",
         "--idle=yes",   # stay alive after playlist ends so auto-play IPC works
-        # YouTube's default (web) player client increasingly triggers
-        # "Sign in to confirm you're not a bot" / 429 even for ordinary
-        # public videos. The android client isn't subject to that check.
-        "--ytdl-raw-options=extractor-args=youtube:player_client=android",
+        _YTDL_RAW_OPTS,
     ]
     if audio_only:
         cmd += ["--no-video", f"--ytdl-format={config['audio_quality']}"]

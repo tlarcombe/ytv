@@ -83,3 +83,36 @@ class SearchDateTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _fzf_quote(s: str) -> str:
+    """Mimic how fzf substitutes a {n} placeholder: a single-quoted shell word."""
+    return "'" + s.replace("'", "'\\''") + "'"
+
+
+class PreviewTest(unittest.TestCase):
+    def _render(self, v: dict) -> str:
+        fields = ytv._fmt_line(v).split("\t")
+        cmd = ytv._PREVIEW
+        for n in range(len(fields), 0, -1):
+            cmd = cmd.replace("{%d}" % n, _fzf_quote(fields[n - 1]))
+        return subprocess.run(["sh", "-c", cmd], capture_output=True, text=True).stdout
+
+    def test_preview_shows_all_fields_for_multiword_channel(self):
+        out = self._render(_video(channel="TLDR News Global"))
+        self.assertIn("Channel:  TLDR News Global\n", out)
+        self.assertIn("Date:     2026-11-04\n", out)
+        self.assertIn("Views:    1.0M\n", out)
+        self.assertIn("URL:      https://www.youtube.com/watch?v=abc123", out)
+
+    def test_preview_survives_quotes_and_percent_in_channel(self):
+        out = self._render(_video(channel="Bob's 100% \\n Shop"))
+        self.assertIn("Channel:  Bob's 100% \\n Shop\n", out)
+        self.assertIn("URL:      https://www.youtube.com/watch?v=abc123", out)
+
+
+class MpvClientTest(unittest.TestCase):
+    def test_android_client_falls_back_to_default(self):
+        # android alone returns no stream URLs for SABR-only videos
+        self.assertIn("player_client=android,default]", ytv._YTDL_RAW_OPTS)
+        self.assertIn("extractor-args=[", ytv._YTDL_RAW_OPTS)
