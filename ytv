@@ -843,6 +843,27 @@ def _mpv_log_tail(n: int = 8) -> str:
         return ""
 
 
+def _is_bot_blocked(log_text: str) -> bool:
+    """True if mpv's log shows YouTube's "not a bot" check or a 429 rate limit."""
+    text = log_text.lower().replace("\u2019", "'")
+    return "confirm you're not a bot" in text or "http error 429" in text
+
+
+def _report_playback_failure(headline: str) -> None:
+    """Explain why playback failed: plain words for a bot block, else the log tail."""
+    tail = _mpv_log_tail()
+    if _is_bot_blocked(tail):
+        warn("YouTube is blocking playback from this network as a suspected bot "
+             "(\"Sign in to confirm you're not a bot\" / HTTP 429).")
+        warn("It usually clears by itself within an hour or so. Meanwhile, avoid "
+             "repeated refreshes and check this machine has IPv6 enabled, so it "
+             "isn't sharing a flagged IPv4 address.")
+        return
+    warn(headline)
+    if tail:
+        eprint(tail)
+
+
 _MPV_PID_FILE = CACHE_DIR / "mpv.pid"
 
 
@@ -970,17 +991,11 @@ def play_video(
     # returning to the browser as if nothing happened.
     time.sleep(0.3)
     if proc.poll() is not None:
-        tail = _mpv_log_tail()
-        warn(f"mpv exited immediately (code {proc.returncode}).")
-        if tail:
-            eprint(tail)
+        _report_playback_failure(f"mpv exited immediately (code {proc.returncode}).")
         return
 
     if not _wait_for_playing():
-        tail = _mpv_log_tail()
-        warn("mpv didn't start playback — the video may have failed to load.")
-        if tail:
-            eprint(tail)
+        _report_playback_failure("mpv didn't start playback — the video may have failed to load.")
 
     # Daemon thread: observe volume + handle auto-play, save volume when mpv exits
     threading.Thread(target=_monitor_mpv, args=(config,), daemon=True).start()
