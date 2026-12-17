@@ -23,7 +23,7 @@ from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
 
-VERSION = "2.4.1"
+VERSION = "2.4.2"
 
 # ─── Paths ───────────────────────────────────────────────────────────────────
 CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "ytv"
@@ -1003,7 +1003,7 @@ def play_video(
                 _autoplay_queue = list(upcoming or [])
             # Re-apply sticky: XFCE may reset it when the window title changes
             if not audio_only and config.get("sticky_window"):
-                threading.Thread(target=_apply_sticky, daemon=True).start()
+                _start_sticky()
             _mark_played(urls)
             return
         # In-place reload didn't take (mpv wedged or crashed) — fall through
@@ -1080,7 +1080,7 @@ def play_video(
     threading.Thread(target=_monitor_mpv, args=(config,), daemon=True).start()
     # Daemon thread: make window sticky if configured
     if not audio_only and config.get("sticky_window"):
-        threading.Thread(target=_apply_sticky, daemon=True).start()
+        _start_sticky()
     _mark_played(urls)
 
 
@@ -1121,39 +1121,43 @@ def _set_sticky(win_id: int) -> bool:
     return False
 
 
+_sticky_thread: threading.Thread | None = None
+_sticky_lock = threading.Lock()
+
+
+def _start_sticky() -> None:
+    """Start the sticky watcher unless one is already running for this mpv."""
+    global _sticky_thread
+    with _sticky_lock:
+        if _sticky_thread is not None and _sticky_thread.is_alive():
+            return
+        _sticky_thread = threading.Thread(target=_apply_sticky, daemon=True)
+        _sticky_thread.start()
+
+
 def _apply_sticky() -> None:
     """
-    Daemon thread: keep the mpv window sticky for its entire lifetime.
-    XFCE clears _NET_WM_STATE_STICKY when mpv remaps its window during
-    video load, so we poll every second and re-apply whenever it's gone.
-    Exits when the IPC socket disappears (mpv quit).
+    Daemon thread: keep the mpv window on all workspaces for mpv's lifetime.
+
+    mpv only opens its window once yt-dlp has finished (~8 s, including the
+    available_at wait), so there is no deadline for the window to appear.
+    XFCE clears _NET_WM_STATE_STICKY when mpv remaps its window during video
+    load, and mpv may open a new window between videos, so the window id is
+    re-read and sticky re-applied on every poll. Exits when mpv quits.
     """
-    # Wait for the IPC socket and a valid window-id
-    win_id = None
-    for _ in range(50):   # up to 5 s
-        time.sleep(0.1)
-        if not Path(_SOCK_PATH).exists():
-            return
-        wid = _ipc_get("window-id")
-        if isinstance(wid, int) and wid > 0:
-            win_id = wid
-            break
-
-    if win_id is None:
-        return
-
-    win_id_str = str(win_id)
-
-    # Poll once per second; re-apply sticky if XFCE has cleared it
     while Path(_SOCK_PATH).exists():
+        wid = _ipc_get("window-id")
+        if not (isinstance(wid, int) and wid > 0):
+            time.sleep(0.1)
+            continue
         try:
             r = subprocess.run(
-                ["xprop", "-id", win_id_str, "_NET_WM_STATE"],
+                ["xprop", "-id", str(wid), "_NET_WM_STATE"],
                 capture_output=True, text=True,
             )
             if "_NET_WM_STATE_STICKY" not in r.stdout:
-                _set_sticky(win_id)
-        except Exception:
+                _set_sticky(wid)
+        except (OSError, subprocess.SubprocessError):
             pass
         time.sleep(1.0)
 
