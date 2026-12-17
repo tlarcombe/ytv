@@ -150,6 +150,15 @@ rather than silently filling your local disk). In the browser downloads run in
 the background and you get a desktop notification when they finish; the log is
 `~/.cache/ytv/downloads.log`. Videos already downloaded are skipped.
 
+### Which yt-dlp is used
+
+YouTube changes often, and distro yt-dlp packages can lag by weeks, so ytv
+prefers a `pip`/`pipx` install in `~/.local/bin/yt-dlp` (even when that folder
+isn't on your `PATH`), then the `yt-dlp` on your `PATH`. Set `"ytdlp_path"` in
+`config.json` to choose one explicitly. mpv's YouTube playback uses the same
+yt-dlp, through ytv, which also works around a playback failure (HTTP 403) on
+mpv versions older than 0.42.
+
 Set `sticky_window` to `true` to make the mpv window visible on all virtual desktops
 (uses `wmctrl` or `xdotool` — install either one for this to work).
 

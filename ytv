@@ -20,9 +20,10 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path
 
-VERSION = "2.4.0"
+VERSION = "2.4.1"
 
 # ─── Paths ───────────────────────────────────────────────────────────────────
 CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "ytv"
@@ -50,6 +51,82 @@ DEFAULT_CONFIG: dict = {
         "/b[height<=1080][ext=mp4]/bv*[height<=1080]+ba/b"
     ),
 }
+
+# ─── yt-dlp binary ───────────────────────────────────────────────────────────
+# Distro yt-dlp packages lag YouTube's changes by weeks, and an old yt-dlp gets
+# HTTP 403 on stream URLs. A pipx/pip install in ~/.local/bin is usually newer,
+# but ~/.local/bin is not always on PATH (it isn't on winifred), so look there
+# explicitly. Order: config "ytdlp_path" → ~/.local/bin/yt-dlp → PATH.
+_USER_YTDLP = Path.home() / ".local" / "bin" / "yt-dlp"
+
+
+def _is_exe(path: Path) -> bool:
+    return path.is_file() and os.access(path, os.X_OK)
+
+
+def find_ytdlp(config: dict) -> str:
+    override = config.get("ytdlp_path")
+    if override and _is_exe(Path(override).expanduser()):
+        return str(Path(override).expanduser())
+    if _is_exe(_USER_YTDLP):
+        return str(_USER_YTDLP)
+    return shutil.which("yt-dlp") or "yt-dlp"
+
+
+@lru_cache(maxsize=1)
+def ytdlp_bin() -> str:
+    return find_ytdlp(load_config())
+
+
+# ─── yt-dlp shim for mpv's ytdl hook ─────────────────────────────────────────
+# For some videos YouTube's TV client serves a server-side ad, and the stream
+# URLs return HTTP 403 until it would have finished (a few seconds). yt-dlp
+# reports when as "available_at". mpv 0.42+ waits for it; mpv 0.41 (Manjaro,
+# Dec 2026) opens the URLs at once and playback fails. So mpv's hook runs ytv
+# itself as a shim: it calls the real yt-dlp, waits until the streams are
+# available, then hands the JSON back. On mpv 0.42+ the hook's own wait is 0.
+YTV_PATH = Path(__file__).resolve()
+_SHIM_ENV = "YTV_YTDL_SHIM"
+_MAX_AVAILABLE_WAIT = 30.0
+
+
+def _ytdl_hook_opt() -> str:
+    return f"--script-opts-append=ytdl_hook-ytdl_path={YTV_PATH}"
+
+
+def _mpv_env(base: dict) -> dict:
+    return {**base, _SHIM_ENV: "1"}
+
+
+def _seconds_until_available(info_json: bytes, now: float) -> float:
+    try:
+        info = json.loads(info_json)
+    except ValueError:
+        return 0.0
+    if not isinstance(info, dict):
+        return 0.0
+    items = [info, *(info.get("requested_formats") or [])]
+    times = [it["available_at"] for it in items
+             if isinstance(it, dict) and isinstance(it.get("available_at"), (int, float))]
+    if not times:
+        return 0.0
+    return min(max(0.0, max(times) - now), _MAX_AVAILABLE_WAIT)
+
+
+def run_ytdl_shim(args: list[str]) -> int:
+    """Act as yt-dlp for mpv's hook (stderr passes straight through)."""
+    try:
+        r = subprocess.run([ytdlp_bin(), *args], stdout=subprocess.PIPE)
+    except FileNotFoundError:
+        eprint("ytv: yt-dlp not found")
+        return 127
+    if r.returncode == 0:
+        wait = _seconds_until_available(r.stdout, time.time())
+        if wait > 0:
+            time.sleep(wait)
+    sys.stdout.buffer.write(r.stdout)
+    sys.stdout.buffer.flush()
+    return r.returncode
 
 # ─── Watched state (module-level, loaded once at startup) ────────────────────
 _watched:       set[str]  = set()
@@ -215,7 +292,7 @@ def load_subs() -> list[dict]:
 def resolve_channel(url: str) -> dict | None:
     """Resolve a YouTube URL to {id, name} using yt-dlp."""
     cmd = [
-        "yt-dlp", "--playlist-items=1",
+        ytdlp_bin(), "--playlist-items=1",
         "--print=%(channel_id)s", "--print=%(channel)s",
         "--quiet", "--no-warnings", url,
     ]
@@ -438,7 +515,7 @@ def _parse_ts(ts_str: str) -> tuple[float, str]:
 def search_youtube(query: str, config: dict, limit: int = 25) -> list[dict]:
     """Search YouTube via yt-dlp. Returns video list."""
     cmd = [
-        "yt-dlp", "--flat-playlist", f"--playlist-end={limit}",
+        ytdlp_bin(), "--flat-playlist", f"--playlist-end={limit}",
         "--extractor-args=youtubetab:approximate_date",
         "--print=%(title)s\t%(id)s\t%(channel_id)s\t%(channel)s\t%(view_count)s"
         "\t%(webpage_url)s\t%(timestamp)s",
@@ -475,7 +552,7 @@ def search_youtube(query: str, config: dict, limit: int = 25) -> list[dict]:
 def fetch_channel_yt_dlp(channel_id: str, name: str, limit: int = 30) -> list[dict]:
     """Fetch recent videos from a channel via yt-dlp flat-playlist."""
     cmd = [
-        "yt-dlp", "--flat-playlist", "--lazy-playlist",
+        ytdlp_bin(), "--flat-playlist", "--lazy-playlist",
         f"--playlist-end={limit}",
         "--extractor-args=youtubetab:approximate_date",
         "--print=%(title)s\t%(id)s\t%(timestamp)s\t%(channel)s\t%(view_count)s\t%(webpage_url)s",
@@ -963,6 +1040,7 @@ def play_video(
         f"--volume={config.get('volume', 100)}",
         "--idle=yes",   # stay alive after playlist ends so auto-play IPC works
         _YTDL_RAW_OPTS,
+        _ytdl_hook_opt(),
     ]
     if audio_only:
         cmd += ["--no-video", f"--ytdl-format={config['audio_quality']}"]
@@ -981,6 +1059,7 @@ def play_video(
                 stdin=subprocess.DEVNULL,
                 stdout=logf,   # mpv writes most diagnostics (incl. ytdl-hook errors) to stdout
                 stderr=logf,
+                env=_mpv_env(dict(os.environ)),
             )
         _write_mpv_pid(proc.pid)
     except FileNotFoundError:
@@ -1123,7 +1202,7 @@ def download_dir(config: dict) -> tuple[Path | None, str]:
 
 def download_cmd(urls: list[str], dest: Path, config: dict) -> list[str]:
     return [
-        "yt-dlp",
+        ytdlp_bin(),
         "--no-playlist",
         "-f", config.get("download_format") or DEFAULT_CONFIG["download_format"],
         "--merge-output-format", "mp4",
@@ -1595,4 +1674,6 @@ Examples:
 
 
 if __name__ == "__main__":
+    if os.environ.get(_SHIM_ENV):
+        sys.exit(run_ytdl_shim(sys.argv[1:]))
     main()

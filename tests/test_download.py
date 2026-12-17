@@ -55,7 +55,7 @@ class DownloadCmdTests(unittest.TestCase):
     def test_command_shape(self):
         dest = Path("/nas/videos")
         cmd = ytv.download_cmd([URL], dest, dict(ytv.DEFAULT_CONFIG))
-        self.assertEqual(cmd[0], "yt-dlp")
+        self.assertEqual(Path(cmd[0]).name, "yt-dlp")
         self.assertEqual(cmd[-2:], ["--", URL])
         self.assertIn("--no-playlist", cmd)
         self.assertEqual(cmd[cmd.index("-P") + 1], "/nas/videos")
@@ -86,7 +86,7 @@ class DownloadVideosTests(unittest.TestCase):
         args, kwargs = popen.call_args
         argv = args[0]
         self.assertEqual(argv[:2], ["sh", "-c"])
-        self.assertIn("yt-dlp", argv)
+        self.assertTrue(any(Path(a).name == "yt-dlp" for a in argv))
         self.assertEqual(argv[-1], URL)
         self.assertTrue(kwargs["start_new_session"])
         self.assertIn(str(self.root / "videos"), kwargs["env"]["YTV_OK"])

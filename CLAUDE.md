@@ -15,6 +15,12 @@ using fzf + mpv. No account, no API key, no ads.
   (Oct/Nov 2026). `fetch_channel_videos()` tries fresh cache → RSS → yt-dlp
   (`/channel/<id>/videos`, 15 items) → stale cache. Channels served stale are
   counted and shown as a "⚠ N feeds stale" line in the fzf header.
+- **yt-dlp binary**: `find_ytdlp()` → config `ytdlp_path` → `~/.local/bin/yt-dlp`
+  → PATH (winifred's non-login shells lack `~/.local/bin`; Manjaro's package lags).
+- **mpv ytdl hook shim**: mpv's hook runs `ytv` itself (`ytdl_hook-ytdl_path`,
+  env `YTV_YTDL_SHIM=1`), which runs yt-dlp and sleeps until `available_at`.
+  YouTube's TV client 403s streams until a server-side ad would end; mpv 0.42
+  waits for that, mpv 0.41 (Manjaro, winifred, Dec 2026) did not → 403 on play.
 - **Cache**: `~/.cache/ytv/feeds/<channel_id>.xml` (RSS) or `.json` (yt-dlp),
   newest wins, TTL-based (default 1 hour)
 - **Tests**: `python3 -m unittest discover -s tests` (stdlib only, mocked network)
